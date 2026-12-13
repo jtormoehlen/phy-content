@@ -64,6 +64,32 @@
         ] },
       ],
     },
+    g10: {
+      name: "Gasgesetze und Kreisprozesse",
+      year: "Jahrgang 10",
+      dir: "jg10/gasgesetze/",
+      concepts: [
+        { short: "Druck und Volumen", title: "Druck und Volumen (isotherm)", chapters: [
+          ["1-1-boyle-mariotte.html", "Das Gesetz von Boyle-Mariotte"],
+          ["1-2-boyle-anwenden.html", "Boyle-Mariotte anwenden"],
+        ] },
+        { short: "Kelvin-Skala", title: "Druck und Temperatur (isochor)", chapters: [
+          ["2-1-amontons.html", "Kelvin-Skala und Gesetz von Amontons"],
+          ["2-2-absoluter-nullpunkt.html", "Den absoluten Nullpunkt berechnen"],
+        ] },
+        { short: "Volumen und Temperatur", title: "Volumen und Temperatur (isobar)", chapters: [
+          ["3-1-gay-lussac.html", "Das Gesetz von Gay-Lussac"],
+          ["3-2-gay-lussac-anwenden.html", "Gay-Lussac anwenden"],
+        ] },
+        { short: "Allgemeines Gasgesetz", title: "Das allgemeine Gasgesetz", chapters: [
+          ["4-1-allgemeines-gasgesetz.html", "Herleitung am Wetterballon"],
+          ["4-2-gasgesetz-anwenden.html", "Das allgemeine Gasgesetz anwenden"],
+        ] },
+        { short: "Volumenarbeit", title: "Volumenarbeit und Kreisprozesse", chapters: [
+          ["5-1-volumenarbeit.html", "Volumenarbeit am Heißluft-Lift"],
+        ] },
+      ],
+    },
   };
 
   // Operatoren mit Kurzdefinition (nach der Operatorenliste für das Fach Physik)
