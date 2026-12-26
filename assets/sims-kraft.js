@@ -123,6 +123,49 @@
     ctx.restore();
   }
 
+  // Griffe auf dem Canvas mit Maus, Stift oder Finger ziehen.
+  // handles() → [{ id, x, y, rx, ry }] in Canvas-Pixeln (rx, ry: halbe Größe des Fangbereichs, sonst 24)
+  // move(id, x, y): gewünschte neue Lage des Griffs; Wischen neben den Griffen scrollt weiterhin die Seite
+  function draggable(cv, handles, move, redraw) {
+    let act = null, over = null, ox = 0, oy = 0;
+    const pos = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    function hit(x, y) {
+      let best = null, bd = 1;
+      handles().forEach((g) => {
+        const d = Math.hypot((x - g.x) / (g.rx || 24), (y - g.y) / (g.ry || g.rx || 24));
+        if (d <= bd) { bd = d; best = g; }
+      });
+      return best;
+    }
+    function hover(id) { if (id !== over) { over = id; redraw(); } cv.style.cursor = act ? "grabbing" : id ? "grab" : ""; }
+    cv.addEventListener("touchstart", (e) => { const [x, y] = pos(e.touches[0]); if (hit(x, y)) e.preventDefault(); }, { passive: false });
+    cv.addEventListener("pointerdown", (e) => {
+      if (act || e.button > 0) return;
+      const [x, y] = pos(e), g = hit(x, y);
+      if (!g) return;
+      act = g.id; ox = g.x - x; oy = g.y - y;
+      cv.setPointerCapture(e.pointerId); e.preventDefault(); hover(act); redraw();
+    });
+    cv.addEventListener("pointermove", (e) => {
+      const [x, y] = pos(e);
+      if (act) { move(act, x + ox, y + oy); return; }
+      const g = hit(x, y); hover(g ? g.id : null);
+    });
+    const end = () => { if (act) { act = null; hover(null); redraw(); } };
+    cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+    cv.addEventListener("pointerleave", () => { if (!act) hover(null); });
+    return { on: (id) => act === id || over === id };
+  }
+  function ring(ctx, x, y, r, col, on) {
+    ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = on ? 3 : 1.4;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke(); ctx.restore();
+  }
+  // Reglerwert setzen (auf Bereich und Schrittweite gerundet)
+  function setRange(inp, v) {
+    const lo = +inp.min, hi = +inp.max, st = +inp.step;
+    inp.value = String(+(lo + Math.round((Math.max(lo, Math.min(hi, v)) - lo) / st) * st).toFixed(6));
+  }
+
   // =====================================================================
   // 1) Kräfteaddition: zwei Kraftpfeile ziehen, Kräfteparallelogramm
   // =====================================================================
@@ -222,61 +265,92 @@
   // 2) Hängende Straßenlampe: Kräftegleichgewicht
   // =====================================================================
   function lampe(host) {
-    const body = frame(host, "Hängende Straßenlampe", "Pfeillängen im selben Maßstab · Seilgewicht vernachlässigt");
+    const body = frame(host, "Hängende Straßenlampe", "Aufhängepunkte und Pfeilspitzen ziehen · Winkel zur Waagerechten · Seile ohne Gewicht");
     body.innerHTML = `
       <canvas aria-label="Straßenlampe an zwei Seilen mit Kraftpfeilen"></canvas>
       <div class="ctrl">
         <label>Gewichtskraft F<sub>G</sub> <input type="range" min="50" max="300" step="10" value="150" data-g></label><output data-go></output>
-        <label>Winkel der Seile zur Waagerechten <input type="range" min="10" max="80" step="1" value="30" data-a></label><output data-ao></output>
       </div>
-      <div class="ctrl"><label><input type="checkbox" data-par checked> Kräfteparallelogramm</label></div>
+      <div class="ctrl">
+        <label>Seilwinkel links <input type="range" min="10" max="80" step="1" value="30" data-al></label><output data-alo></output>
+        <label>Seilwinkel rechts <input type="range" min="10" max="80" step="1" value="30" data-ar></label><output data-aro></output>
+      </div>
+      <div class="ctrl"><label><input type="checkbox" data-sym checked> beide Seile gleich steil</label><label><input type="checkbox" data-par checked> Kräfteparallelogramm</label></div>
       <div class="counts">${counter("linke Kraft F<sub>l</sub>", "l")}${counter("rechte Kraft F<sub>r</sub>", "r")}${counter("resultierende Kraft F<sub>Res</sub>", "res")}${counter("Gewichtskraft F<sub>G</sub>", "g")}</div>`;
     const q = (s) => body.querySelector(s);
-    const val = () => ({ fg: +q("[data-g]").value, a: +q("[data-a]").value * Math.PI / 180 });
+    const gI = q("[data-g]"), al = q("[data-al]"), ar = q("[data-ar]"), sym = q("[data-sym]");
+    function val() {
+      const fg = +gI.value, a = +al.value * Math.PI / 180, b = +ar.value * Math.PI / 180;
+      // Gleichgewicht: waagerechte Anteile heben sich auf, senkrechte Anteile tragen die Lampe
+      return { fg, a, b, fl: fg * Math.cos(b) / Math.sin(a + b), fr: fg * Math.cos(a) / Math.sin(a + b) };
+    }
+    let geo = null, d = null;
     const s = surface(q("canvas"), 1.75, (ctx, w, h) => {
-      const { fg, a } = val();
-      const fs = fg / (2 * Math.sin(a));
-      const k = Math.min((w * 0.34) / fs, (h * 0.36) / fg); // px pro N, passt sich an den längsten Pfeil an
+      const { fg, a, b, fl, fr } = val();
       const cx = w / 2, cy = h * 0.5;
+      // px pro N: hängt nur von den Winkeln ab (Platz für 300 N), damit die Pfeile mit F_G wachsen
+      const k = Math.min(w * 0.4 / (Math.max(fl, fr) / fg), h * 0.42) / 300;
       // Seile bis zu den Wänden bzw. bis zum oberen Rand
-      const dx = Math.cos(a), dy = Math.sin(a);
-      const tWall = (cx - 26) / dx, tTop = (cy - 14) / dy, t = Math.min(tWall, tTop);
-      const ax = cx - dx * t, bx = cx + dx * t, ay = cy - dy * t;
+      const seil = (ang, dir) => {
+        const tWall = (cx - 26) / Math.cos(ang), tTop = (cy - 14) / Math.sin(ang), tt = Math.min(tWall, tTop);
+        return { x: cx + dir * Math.cos(ang) * tt, y: cy - Math.sin(ang) * tt, oben: tTop < tWall };
+      };
+      const A = seil(a, -1), B = seil(b, 1);
       ctx.strokeStyle = css("--muted"); ctx.lineWidth = 1.8;
-      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(cx, cy); ctx.lineTo(bx, ay); ctx.stroke();
-      // Befestigung: Hauswände (senkrecht schraffiert)
-      hatchLine(ctx, ax, ay - 28, ax, ay + 28, 1);
-      hatchLine(ctx, bx, ay + 28, bx, ay - 28, 1);
+      ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(cx, cy); ctx.lineTo(B.x, B.y); ctx.stroke();
+      // Befestigung an Hauswand oder Decke
+      if (A.oben) hatchLine(ctx, A.x - 28, A.y, A.x + 28, A.y, -1); else hatchLine(ctx, A.x, A.y - 28, A.x, A.y + 28, 1);
+      if (B.oben) hatchLine(ctx, B.x - 28, B.y, B.x + 28, B.y, -1); else hatchLine(ctx, B.x, B.y + 28, B.x, B.y - 28, 1);
       // Lampe
       ctx.fillStyle = css("--soft"); ctx.strokeStyle = css("--fg"); ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.rect(cx - 13, cy - 4, 26, 22); ctx.fill(); ctx.stroke();
       ctx.fillStyle = css("--board-hl"); ctx.beginPath(); ctx.arc(cx, cy + 9, 5, 0, 7); ctx.fill();
       // Kräfte im Schwerpunkt S
-      const L = fs * k, Gp = fg * k;
-      const pl = [cx - dx * L, cy - dy * L], pr = [cx + dx * L, cy - dy * L];
+      const Gp = fg * k;
+      const pl = [cx - Math.cos(a) * fl * k, cy - Math.sin(a) * fl * k], pr = [cx + Math.cos(b) * fr * k, cy - Math.sin(b) * fr * k];
       if (q("[data-par]").checked) {
         ctx.save(); ctx.strokeStyle = css("--muted"); ctx.lineWidth = 1.3; ctx.setLineDash([6, 5]);
         ctx.beginPath(); ctx.moveTo(pl[0], pl[1]); ctx.lineTo(cx, cy - Gp); ctx.lineTo(pr[0], pr[1]); ctx.stroke(); ctx.restore();
-        arrow(ctx, cx, cy, cx, cy - Gp, css("--fres"), "F_Res", { width: 3.5, side: 2, labelOff: 0 });
+        arrow(ctx, cx, cy, cx, cy - Gp, css("--fres"), "F_Res", { width: 3.5, dx: 0, dy: -14 });
       }
-      arrow(ctx, cx, cy, pl[0], pl[1], css("--f1"), "F_l", { labelOff: 4, side: -1.3 });
-      arrow(ctx, cx, cy, pr[0], pr[1], css("--f1"), "F_r", { labelOff: 4, side: 1.3 });
-      arrow(ctx, cx, cy, cx, cy + Gp, css("--fgeg"), "F_G", { side: 1.6, labelOff: 0 });
+      arrow(ctx, cx, cy, pl[0], pl[1], css("--f1"), "F_l", { labelOff: 4, side: -1.6 });
+      arrow(ctx, cx, cy, pr[0], pr[1], css("--f1"), "F_r", { labelOff: 4, side: 1.6 });
+      arrow(ctx, cx, cy, cx, cy + Gp, css("--fgeg"), "F_G", { side: 2, labelOff: 0 });
       ctx.fillStyle = css("--fg"); ctx.beginPath(); ctx.arc(cx, cy, 3.5, 0, 7); ctx.fill();
       ctx.font = "13px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.fillText("S", cx + 16, cy + 30);
+      // Griffe
+      geo = { cx, cy, k, g: [
+        { id: "A", x: A.x, y: A.y }, { id: "B", x: B.x, y: B.y },
+        { id: "l", x: pl[0], y: pl[1] }, { id: "r", x: pr[0], y: pr[1] }, { id: "g", x: cx, y: cy + Gp },
+      ] };
+      geo.g.forEach((g) => ring(ctx, g.x, g.y, 10, css(g.id === "g" ? "--fgeg" : g.id === "A" || g.id === "B" ? "--accent" : "--f1"), d && d.on(g.id)));
     });
+    d = draggable(q("canvas"), () => (geo ? geo.g : []), (id, x, y) => {
+      if (id === "g") setRange(gI, (y - geo.cy) / geo.k);
+      else {
+        const links = id === "A" || id === "l";
+        const ang = Math.atan2(geo.cy - y, Math.max(1, links ? geo.cx - x : x - geo.cx)) * 180 / Math.PI;
+        setRange(links ? al : ar, ang);
+        if (sym.checked) (links ? ar : al).value = (links ? al : ar).value;
+      }
+      show();
+    }, s.redraw);
     function show() {
-      const { fg, a } = val();
-      const fs = fg / (2 * Math.sin(a));
+      const { fg, fl, fr } = val();
       q("[data-go]").textContent = fg + " N";
-      q("[data-ao]").textContent = q("[data-a]").value + "°";
-      setCount(body, "l", de(fs, 0) + " N");
-      setCount(body, "r", de(fs, 0) + " N");
+      q("[data-alo]").textContent = al.value + "°";
+      q("[data-aro]").textContent = ar.value + "°";
+      setCount(body, "l", de(fl, 0) + " N");
+      setCount(body, "r", de(fr, 0) + " N");
       setCount(body, "res", de(fg, 0) + " N");
       setCount(body, "g", de(fg, 0) + " N");
       s.redraw();
     }
+    al.addEventListener("input", () => { if (sym.checked) ar.value = al.value; });
+    ar.addEventListener("input", () => { if (sym.checked) al.value = ar.value; });
+    sym.addEventListener("change", () => { if (sym.checked) ar.value = al.value; });
     body.querySelectorAll("input").forEach((i) => i.addEventListener("input", show));
+    sym.addEventListener("change", show);
     show();
   }
 
@@ -284,16 +358,16 @@
   // 3) Schraubenfeder: Massestücke anhängen, Diagramm, Federkonstante
   // =====================================================================
   function feder(host, opts) {
-    // Messreihen wie im Unterricht (Feder 1: Klassenmessung, Feder 2 und 3: Arbeitsblatt)
+    // Messreihen wie in den Tabellen (Kapitel 2.1 und 2.2): Gerade mit einmalig ausgewürfelter Messabweichung bis etwa 1 mm
     const FEDERN = [
-      { name: "Feder 1 (unsere Messung)", ds: [0, 2, 3, 4.5, 6], D: 0.327 },
-      { name: "Feder 2", ds: [0, 0.8, 1.5, 2.2, 2.9], D: 0.676 },
-      { name: "Feder 3", ds: [0, 2.8, 5.6, 8.1, 10.9], D: 0.18 },
+      { name: "Feder 1", ds: [0, 1.5, 2.9, 4.5, 6, 7.6, 8.9], D: 0.327 },
+      { name: "Feder 2", ds: [0, 0.8, 1.5, 2.3, 2.9, 3.5, 4.3], D: 0.676 },
+      { name: "Feder 3", ds: [0, 2.7, 5.4, 8.2, 10.9], D: 0.18 },
       { name: "unbekannte Feder", ds: null, D: 0 },
     ];
     const F1 = 0.05 * G; // ein Massestück 50 g
     const NMAX = 6;
-    const body = frame(host, "Schraubenfeder", "Massestück 50 g · g = 9,81 N/kg");
+    const body = frame(host, "Schraubenfeder", "Federende nach unten oder oben ziehen · Massestück 50 g");
     body.innerHTML = `
       <div class="ctrl">
         <label>Feder <select data-f>${FEDERN.map((f, i) => `<option value="${i}">${f.name}</option>`).join("")}</select></label>
@@ -306,13 +380,14 @@
     const q = (s) => body.querySelector(s);
     let fi = Math.max(0, Math.min(3, opts.feder || 0)), n = 0, unknown = null;
     let pts = {}; // gemessene Punkte n → Δs
+    let geo = null, d = null;
     function dsOf(i, m) {
       const f = FEDERN[i];
       if (f.ds && m < f.ds.length) return f.ds[m];
       const D = f.ds ? f.D : unknown;
       if (m === 0) return 0;
       // kleine Messabweichung, auf mm gerundet
-      const noise = f.ds ? 0 : (Math.sin(m * 12.9898 + D * 78.233) * 43758.5453 % 1) * 0.15;
+      const noise = f.ds ? 0 : (Math.sin(m * 12.9898 + D * 78.233) * 43758.5453 % 1) * 0.1;
       return Math.round((m * F1 / D + noise) * 10) / 10;
     }
     function newUnknown() { unknown = Math.round((0.25 + Math.random() * 0.6) * 100) / 100; }
@@ -343,6 +418,9 @@
         ctx.fillStyle = css("--soft"); ctx.strokeStyle = css("--fg"); ctx.lineWidth = 1.2;
         ctx.beginPath(); ctx.rect(lx - 14, y, 28, mh); ctx.fill(); ctx.stroke(); y += mh;
       }
+      // Griff am unteren Ende; Lage des Griffs bei m Massestücken
+      geo = { x: lx, yOf: (m) => top + L0 + dsOf(fi, m) * cmPx + 8 + m * mh };
+      ring(ctx, lx, y, 8, css("--accent"), d && d.on("m"));
       if (n > 0) arrow(ctx, lx - 26, y - n * mh / 2, lx - 26, y - n * mh / 2 + Math.min(h - y + n * mh / 2 - 6, n * F1 * h * 0.07), css("--fgeg"), "F_G", { side: 1.6, labelOff: -8 });
       // Maßstab (Nullpunkt = Federende ohne Massestücke)
       const rx = lx + 30, r0 = top + L0;
@@ -398,6 +476,11 @@
       q("[data-plus]").disabled = n >= nmax();
       s.redraw();
     }
+    d = draggable(q("canvas"), () => (geo ? [{ id: "m", x: geo.x, y: geo.yOf(n), rx: 26, ry: 30 }] : []), (id, x, y) => {
+      let m = 0;
+      for (let i = 1; i <= nmax(); i++) if (Math.abs(geo.yOf(i) - y) < Math.abs(geo.yOf(m) - y)) m = i;
+      while (n !== m) { n += Math.sign(m - n); show(); } // jede Zwischenstufe wird mitgemessen
+    }, s.redraw);
     q("[data-f]").value = fi;
     q("[data-f]").addEventListener("change", () => { fi = +q("[data-f]").value; n = 0; pts = {}; if (fi === 3) newUnknown(); show(); });
     q("[data-plus]").addEventListener("click", () => { if (n < nmax()) n++; show(); });
@@ -407,11 +490,142 @@
   }
 
   // =====================================================================
+  // 3b) Feder und Gummischnur beim Belasten und Entlasten (Kapitel 2.3)
+  // =====================================================================
+  function gummi(host) {
+    // Werte wie in den Tabellen 1 bis 3 in Kapitel 2.3 (F in N, Δs in cm, Index = Anzahl Massestücke)
+    const FE = { f: [0, 0.5, 0.98, 1.48, 1.97, 2.46, 2.95], s: [0, 1.5, 2.8, 4.3, 5.7, 7, 8.4] };
+    const AUF = { f: [0, 0.49, 0.98, 1.49, 1.96, 2.46, 2.95], s: [0, 1.1, 2.4, 4.9, 7.7, 9.4, 10.3] };
+    const AB = { f: [0, 0.5, 0.98, 1.47, 1.96, 2.46, 2.95], s: [0.7, 2.5, 4.8, 7.1, 9, 9.9, 10.3] };
+    const NMAX = 6;
+    const body = frame(host, "Feder und Gummischnur", "Unteres Ende ziehen: belasten und entlasten · Massestück 50 g");
+    body.innerHTML = `
+      <div class="ctrl">
+        <label><input type="radio" value="feder" data-k> Feder</label>
+        <label><input type="radio" value="gummi" data-k checked> Gummischnur</label>
+        <button class="btn" data-minus>− Massestück</button>
+        <button class="btn primary" data-plus>+ Massestück</button>
+        <button class="btn" data-neu>Neue Messung</button>
+      </div>
+      <canvas aria-label="Feder oder Gummischnur mit Massestücken und F-Δs-Diagramm"></canvas>
+      <div class="counts">${counter("Anzahl Massestücke n", "n")}${counter("Gewichtskraft F<sub>G</sub>", "f")}${counter("Verlängerung Δs", "s")}${counter("Quotient F<sub>G</sub> / Δs", "q")}</div>`;
+    const q = (s) => body.querySelector(s);
+    const nm = "gummi" + Math.random().toString(36).slice(2);
+    body.querySelectorAll("[data-k]").forEach((r) => { r.name = nm; });
+    const kind = () => body.querySelector("[data-k]:checked").value;
+    // je Körper: aktuelle Anzahl n, größte bisherige Anzahl max, Messpunkte beim Belasten (auf) und Entlasten (ab)
+    const neu = () => ({ n: 0, max: 0, auf: { 0: [0, 0] }, ab: {} });
+    const st = { feder: neu(), gummi: neu() };
+    // [Δs, F] bei m Massestücken, wenn vorher höchstens max angehängt waren
+    function wert(k, m, max) {
+      if (k === "feder") return [FE.s[m], FE.f[m]];
+      if (m >= max) return [AUF.s[m], AUF.f[m]];
+      // Entlasten: Schnur bleibt länger; nach kleinerer Höchstlast entsprechend weniger
+      return [Math.round((AUF.s[m] + (AB.s[m] - AUF.s[m]) * max / NMAX) * 10) / 10, AB.f[m]];
+    }
+    function step(d) {
+      const k = kind(), z = st[k], m = z.n + d;
+      if (m < 0 || m > NMAX) return;
+      if (m > z.max) { z.max = m; z.ab = {}; }
+      z.n = m;
+      (m === z.max ? z.auf : z.ab)[m] = wert(k, m, z.max);
+      show();
+    }
+    let geo = null, d = null;
+    const s = surface(q("canvas"), 1.6, (ctx, w, h) => {
+      const k = kind(), z = st[k], ds = wert(k, z.n, z.max)[0];
+      const colK = css(k === "feder" ? "--fn" : "--f1");
+      // --- links: Stativ, Körper und Maßstab
+      const lx = Math.max(46, w * 0.12), top = 18, mh = Math.max(5, h * 0.026), L0 = h * 0.17;
+      const cmPx = Math.min((h - top - L0 - 8 - NMAX * mh - 12) / 11, w * 0.026);
+      const Ls = L0 + ds * cmPx;
+      hatchLine(ctx, lx - 40, top, lx + 40, top, -1);
+      ctx.strokeStyle = colK; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(lx, top);
+      if (k === "feder") {
+        ctx.lineWidth = 1.8; ctx.lineTo(lx, top + 8);
+        for (let i = 0; i <= 14; i++) ctx.lineTo(lx + (i === 0 || i === 14 ? 0 : i % 2 ? 9 : -9), top + 8 + (Ls - 16) * i / 14);
+        ctx.lineTo(lx, top + Ls);
+      } else { ctx.lineWidth = 7 * Math.sqrt(L0 / Ls); ctx.lineTo(lx, top + Ls); } // gedehnt wird die Schnur dünner
+      ctx.stroke();
+      ctx.strokeStyle = css("--fg"); ctx.lineWidth = 1.4;
+      let y = top + Ls; ctx.beginPath(); ctx.moveTo(lx, y); ctx.lineTo(lx, y + 8); ctx.stroke(); y += 8;
+      for (let i = 0; i < z.n; i++) {
+        ctx.fillStyle = css("--soft"); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.rect(lx - 14, y, 28, mh); ctx.fill(); ctx.stroke(); y += mh;
+      }
+      geo = { x: lx, yOf: (m) => top + L0 + wert(k, m, Math.max(m, z.max))[0] * cmPx + 8 + m * mh };
+      ring(ctx, lx, y, 8, css("--accent"), d && d.on("m"));
+      const rx = lx + 30, r0 = top + L0;
+      ctx.strokeStyle = css("--muted"); ctx.fillStyle = css("--muted"); ctx.lineWidth = 1; ctx.font = "11px system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      ctx.beginPath(); ctx.moveTo(rx, r0); ctx.lineTo(rx, r0 + 11 * cmPx); ctx.stroke();
+      for (let c = 0; c <= 11; c++) {
+        const yy = r0 + c * cmPx; ctx.beginPath(); ctx.moveTo(rx, yy); ctx.lineTo(rx + (c % 2 ? 4 : 8), yy); ctx.stroke();
+        if (c % 2 === 0) ctx.fillText(String(c), rx + 11, yy);
+      }
+      ctx.strokeStyle = css("--accent-2"); ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(lx + 10, top + Ls); ctx.lineTo(rx + 8, top + Ls); ctx.stroke(); ctx.setLineDash([]);
+      // --- rechts: Diagramm mit den Messpunkten beider Körper
+      const gx = w * 0.42, gy = h - 34, gw = w * 0.54, gh = h - 62, SX = 11, SY = 3.25;
+      const X = (v) => gx + v / SX * gw, Y = (v) => gy - v / SY * gh;
+      ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+      for (let v = 0; v <= SX; v++) { ctx.beginPath(); ctx.moveTo(X(v), gy); ctx.lineTo(X(v), gy - gh); ctx.stroke(); }
+      for (let v = 0; v <= SY; v += 0.25) { ctx.beginPath(); ctx.moveTo(gx, Y(v)); ctx.lineTo(gx + gw, Y(v)); ctx.stroke(); }
+      ctx.strokeStyle = css("--fg"); ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(gx, gy - gh - 6); ctx.lineTo(gx, gy); ctx.lineTo(gx + gw + 6, gy); ctx.stroke();
+      ctx.fillStyle = css("--muted"); ctx.textAlign = "center"; ctx.textBaseline = "top";
+      for (let v = 0; v <= SX; v += 2) ctx.fillText(String(v), X(v), gy + 4);
+      ctx.fillText("Δs in cm", gx + gw - 26, gy + 18);
+      ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      for (let v = 0; v <= SY; v += 0.5) ctx.fillText(de(v, 1), gx - 5, Y(v));
+      ctx.textAlign = "left"; ctx.fillText("F in N", gx + 6, gy - gh - 2);
+      const reihe = (pts, col, dash) => {
+        ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1.8; ctx.setLineDash(dash);
+        ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])))); ctx.stroke(); ctx.setLineDash([]);
+        pts.forEach((p) => { ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 3.2, 0, 7); ctx.fill(); });
+      };
+      const liste = (o) => Object.keys(o).map(Number).sort((a, b) => a - b).map((m) => o[m]);
+      const g = st.gummi, ab = liste(g.ab);
+      if (st.feder.max > 0) reihe(liste(st.feder.auf), css("--fn"), []);
+      if (g.max > 0) reihe(liste(g.auf), css("--f1"), []);
+      if (ab.length) reihe(ab.concat([g.auf[g.max]]), css("--fgeg"), [6, 4]);
+      // Legende nur für gemessene Reihen, unten rechts unterhalb der Kurven
+      const leg = [];
+      if (st.feder.max > 0) leg.push(["Feder", "--fn", []]);
+      if (g.max > 0) leg.push(["Gummi, Belasten", "--f1", []]);
+      if (ab.length) leg.push(["Gummi, Entlasten", "--fgeg", [6, 4]]);
+      ctx.font = "12px system-ui, sans-serif"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      leg.forEach(([t, c], i) => { ctx.fillStyle = css(c); ctx.fillText(t, gx + gw - 4, gy - 10 - (leg.length - 1 - i) * 16); });
+      // aktueller Messpunkt
+      const p = wert(k, z.n, z.max);
+      ring(ctx, X(p[0]), Y(p[1]), 7, css("--fg"), false);
+    });
+    d = draggable(q("canvas"), () => (geo ? [{ id: "m", x: geo.x, y: geo.yOf(st[kind()].n), rx: 26, ry: 30 }] : []), (id, x, y) => {
+      const z = st[kind()]; let m = 0;
+      for (let i = 1; i <= NMAX; i++) if (Math.abs(geo.yOf(i) - y) < Math.abs(geo.yOf(m) - y)) m = i;
+      while (z.n !== m) step(Math.sign(m - z.n)); // jede Zwischenstufe wird mitgemessen
+    }, s.redraw);
+    function show() {
+      const k = kind(), z = st[k], [ds, f] = wert(k, z.n, z.max);
+      setCount(body, "n", String(z.n));
+      setCount(body, "f", de(f, 2) + " N");
+      setCount(body, "s", de(ds, 1) + " cm");
+      setCount(body, "q", z.n > 0 ? de(f / ds, 2) + " N/cm" : "–");
+      q("[data-minus]").disabled = z.n === 0;
+      q("[data-plus]").disabled = z.n === NMAX;
+      s.redraw();
+    }
+    q("[data-plus]").addEventListener("click", () => step(1));
+    q("[data-minus]").addEventListener("click", () => step(-1));
+    q("[data-neu]").addEventListener("click", () => { st.feder = neu(); st.gummi = neu(); show(); });
+    body.querySelectorAll("[data-k]").forEach((r) => r.addEventListener("change", show));
+    show();
+  }
+
+  // =====================================================================
   // 4) Feste und lose Rolle: Kräfte und Wege
   // =====================================================================
   function rolle(host, opts) {
     const GR = 0.32; // Gewichtskraft der Rolle in N
-    const body = frame(host, "Feste und lose Rolle", "Reibung vernachlässigt · Rolle 0,32 N");
+    const body = frame(host, "Feste und lose Rolle", "Zugring, Last und Pfeilspitze F<sub>Last</sub> ziehen · ohne Reibung · Rolle 0,32 N");
     body.innerHTML = `
       <div class="ctrl">
         <label><input type="radio" value="fest" data-m> feste Rolle</label>
@@ -437,9 +651,11 @@
       const last = gl + GR;
       return { lose: true, fl: last, fz: last / 2, fh: last / 2, sz, sl: sz / 2, gl };
     }
+    let geo = null, d = null;
     const s = surface(q("canvas"), 1.3, (ctx, w, h) => {
       const v = vals(), cm = h / 130, R = Math.max(16, h * 0.06);
-      const showF = true, fk = h * 0.1; // px pro N für Pfeile
+      // px pro N für Pfeile (auf schmalen Bildschirmen kleiner, damit die Spitzen im Bild bleiben)
+      const showF = true, fk = Math.max(8, Math.min(h * 0.1, (h * 0.36 - 64) / 1.96, (h * 0.32 - 48) / 2.28));
       ctx.lineCap = "round";
       hatchLine(ctx, w * 0.2, 16, w * 0.8, 16, -1);
       const cx = w * 0.5;
@@ -457,7 +673,7 @@
         ctx.beginPath(); ctx.moveTo(cx - R, yZ); ctx.lineTo(cx - R, cy); ctx.arc(cx, cy, R, Math.PI, 0); ctx.lineTo(cx + R, yL); ctx.stroke();
         kraftmesser(ctx, cx - R, yZ, h * 0.14, v.fz, "Zug", true);
         // Last
-        ctx.fillStyle = css("--soft"); ctx.strokeStyle = css("--fg"); ctx.lineWidth = 1.4;
+        ctx.fillStyle = css("--soft"); ctx.strokeStyle = css("--fg"); ctx.lineWidth = d && d.on("last") ? 3 : 1.4;
         ctx.beginPath(); ctx.rect(cx + R - 16, yL, 32, 26); ctx.fill(); ctx.stroke();
         ctx.fillStyle = css("--fg"); ctx.font = "12px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
         ctx.fillText("Last", cx + R, yL + 13);
@@ -466,6 +682,13 @@
           const ye = yZ + h * 0.14;
           arrow(ctx, cx - R, ye, cx - R, ye + v.fz * fk, css("--f1"), "F_Zug", { dx: -34, dy: -v.fz * fk / 2 });
         }
+        const zy = yZ + h * 0.14, fy = yL + 26 + v.fl * fk;
+        ring(ctx, cx - R, zy + 8, 8, css("--accent"), d && d.on("zug"));
+        ring(ctx, cx + R, fy, 10, css("--fgeg"), d && d.on("f"));
+        geo = { cm, fk, y0: yL + 26, off: 0, g: [
+          { id: "zug", x: cx - R, y: zy - h * 0.05, rx: R, ry: h * 0.05 + 26 },
+          { id: "last", x: cx + R, y: yL + 13, rx: 24, ry: 18 }, { id: "f", x: cx + R, y: fy, rx: 22, ry: 18 },
+        ], z0: cy + h * 0.12 + h * 0.09, zs: 1, l0: cy + h * 0.42 + 13 };
         // Wege markieren
         ctx.strokeStyle = css("--accent-2"); ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
         const yL0 = cy + h * 0.42, yZ0 = cy + h * 0.12;
@@ -484,6 +707,7 @@
         ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill(); ctx.stroke();
         ctx.fillStyle = css("--fg"); ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, 7); ctx.fill();
         ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + R + 10); ctx.stroke();
+        ctx.lineWidth = d && d.on("last") ? 3 : 1.4;
         ctx.fillStyle = css("--soft"); ctx.beginPath(); ctx.rect(cx - 16, cy + R + 10, 32, 26); ctx.fill(); ctx.stroke();
         ctx.fillStyle = css("--fg"); ctx.font = "12px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
         ctx.fillText("Last", cx, cy + R + 23);
@@ -493,11 +717,24 @@
           arrow(ctx, cx - R - 10, cy, cx - R - 10, cy - v.fh * fk, css("--f1"), "F_Haken", { dx: -36, dy: v.fh * fk / 2 });
           arrow(ctx, cx + R + 10, cy, cx + R + 10, cy - v.fz * fk, css("--f1"), "F_Zug", { dx: 30, dy: v.fz * fk / 2 });
         }
+        const fy = cy + R + 36 + v.fl * fk;
+        ring(ctx, cx + R, yZ - kmZ - 8, 8, css("--accent"), d && d.on("zug"));
+        ring(ctx, cx, fy, 10, css("--fgeg"), d && d.on("f"));
+        geo = { cm, fk, y0: cy + R + 36, off: GR, g: [
+          { id: "zug", x: cx + R, y: yZ - kmZ * 0.6, rx: R, ry: kmZ * 0.6 + 20 },
+          { id: "last", x: cx, y: cy + R + 23, rx: 24, ry: 18 }, { id: "f", x: cx, y: fy, rx: 22, ry: 18 },
+        ], z0: h * 0.4 - kmZ * 0.6, zs: -1, l0: h * 0.62 + R + 23 };
         ctx.strokeStyle = css("--accent-2"); ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
         const c0 = h * 0.62;
         ctx.beginPath(); ctx.moveTo(cx - 44, c0); ctx.lineTo(cx - 22, c0); ctx.stroke(); ctx.setLineDash([]);
       }
     });
+    d = draggable(q("canvas"), () => (geo ? geo.g : []), (id, x, y) => {
+      if (id === "zug") setRange(q("[data-s]"), geo.zs * (y - geo.z0) / geo.cm);
+      else if (id === "last") setRange(q("[data-s]"), (geo.l0 - y) / geo.cm * (mode() === "lose" ? 2 : 1));
+      else setRange(q("[data-ml]"), ((y - geo.y0) / geo.fk - geo.off) / G * 1000);
+      show();
+    }, s.redraw);
     function show() {
       const v = vals();
       q("[data-mo]").textContent = q("[data-ml]").value + " g";
@@ -521,7 +758,7 @@
   // =====================================================================
   function schiefeEbene(host, opts) {
     const GW = 1.36, S = 1.0; // Wagen mit Halterung in N, Schienenlänge in m
-    const body = frame(host, "Schiefe Ebene", "Schiene 1,00 m · Wagen 1,36 N · Reibung vernachlässigt");
+    const body = frame(host, "Schiefe Ebene", "Oberes Ende der Schiene und Pfeilspitze F<sub>G</sub> ziehen · Wagen 1,36 N · ohne Reibung");
     body.innerHTML = `
       <div class="ctrl">
         <label>Höhe h <input type="range" min="0.05" max="0.6" step="0.01" value="0.2" data-h></label><output data-ho></output>
@@ -538,6 +775,7 @@
       const g = GW + m * G, fz = g * h / S;
       return { h, m, g, fz, a: Math.asin(h / S) };
     }
+    let geo = null, d = null;
     const s = surface(q("canvas"), 1.75, (ctx, w, hh) => {
       const v = vals();
       const y0 = hh * 0.6, L = Math.min(w * 0.7, (y0 - 24) / 0.6), x0 = (w - L) / 2 - 20;
@@ -571,18 +809,27 @@
       if (q("[data-par]").checked) {
         const pN = [sx + nx * fn, sy + ny * fn], pH = [sx - dx * fh, sy + dy * fh];
         ctx.save(); ctx.strokeStyle = css("--muted"); ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]);
-        ctx.beginPath(); ctx.moveTo(pN[0], pN[1]); ctx.lineTo(sx, sy + gp); ctx.moveTo(pH[0], pH[1]); ctx.lineTo(sx, sy + gp); ctx.stroke(); ctx.restore();
+        ctx.beginPath(); ctx.moveTo(pN[0], pN[1]); ctx.lineTo(pH[0], pH[1]); ctx.moveTo(pH[0], pH[1]); ctx.lineTo(sx, sy + gp); ctx.stroke(); ctx.restore();
         arrow(ctx, sx, sy, pN[0], pN[1], css("--fn"), "F_N", { side: -1.2 });
         arrow(ctx, sx, sy, pH[0], pH[1], css("--fres"), "F_H", { side: 1.2 });
       }
       arrow(ctx, sx, sy, sx, sy + gp, css("--fgeg"), "F_G", { side: 1.6, labelOff: 0 });
       arrow(ctx, sx, sy, sx + dx * v.fz * k, sy - dy * v.fz * k, css("--f1"), "F_Zug", { side: -1.3 });
       ctx.fillStyle = css("--fg"); ctx.beginPath(); ctx.arc(sx, sy, 3, 0, 7); ctx.fill();
+      // Griffe: Schienenende (Höhe) und Spitze von F_G (aufgelegte Masse)
+      ring(ctx, x1, y1, 10, css("--accent"), d && d.on("h"));
+      ring(ctx, sx, sy + gp, 10, css("--fgeg"), d && d.on("g"));
+      geo = { x0, y0, sy, k, g: [{ id: "h", x: x1, y: y1 }, { id: "g", x: sx, y: sy + gp }] };
       // Strecke s entlang der Schiene
       ctx.fillStyle = css("--muted"); ctx.font = "13px system-ui, sans-serif"; ctx.textAlign = "center";
       ctx.save(); ctx.translate(x0 + L * 0.25 * dx - nx * 14, y0 - L * 0.25 * dy - ny * 14); ctx.rotate(-v.a);
       ctx.fillText("s = 1,00 m", 0, 0); ctx.restore();
     });
+    d = draggable(q("canvas"), () => (geo ? geo.g : []), (id, x, y) => {
+      if (id === "h") setRange(q("[data-h]"), S * Math.sin(Math.max(0, Math.atan2(geo.y0 - y, Math.max(1, x - geo.x0)))));
+      else setRange(q("[data-m]"), ((y - geo.sy) / geo.k - GW) / G * 1000);
+      show();
+    }, s.redraw);
     function show() {
       const v = vals();
       q("[data-ho]").textContent = de(v.h, 2) + " m";
@@ -599,7 +846,7 @@
     show();
   }
 
-  const ALL = { kraefte, lampe, feder, rolle, schiefeEbene };
+  const ALL = { kraefte, lampe, feder, gummi, rolle, schiefeEbene };
   document.querySelectorAll("[data-sim]").forEach((host) => {
     const fn = ALL[host.dataset.sim];
     let opts = {};

@@ -285,13 +285,17 @@ details[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 8
 details > :last-child { margin-bottom: 12px; }
 
 /* Tabellen */
-.tbl-scroll { overflow-x: auto; margin: 14px 0; }
+.tbl-scroll { position: relative; overflow-x: auto; margin: 14px 0; }
 table { border-collapse: collapse; font-size: .95em; }
 th, td { border: 1px solid var(--line); padding: 5px 10px; text-align: center; }
 th { background: var(--soft); font-family: system-ui, sans-serif; font-weight: 600; }
 td.left, th.left { text-align: left; }
 
 /* ---------- Simulationen ---------- */
+/* Eingebettetes Labor: breiter als der Text, auf schmalen Bildschirmen nur der Link zum neuen Tab */
+.labor { display: block; box-sizing: border-box; width: min(1120px, calc(100vw - 48px)); height: 1010px; margin: 20px 0 20px 50%; transform: translateX(-50%); border: 1px solid var(--line); border-radius: 8px; background: #f8f9fa; }
+@media (max-width: 899px) { .labor { display: none; } }
+
 .sim { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin: 20px 0; }
 .sim-head { padding: 10px 14px; background: var(--soft); border-bottom: 1px solid var(--line); font: 600 15px system-ui, sans-serif; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .sim-head span { font-weight: 400; color: var(--muted); font-size: 13px; }
@@ -316,6 +320,8 @@ button.btn {
 }
 button.btn:hover { border-color: var(--accent-2); }
 button.btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+a.btn { display: inline-block; font: 15px system-ui, sans-serif; border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px; text-decoration: none; }
+a.btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 button.btn:disabled { opacity: .5; cursor: default; }
 
 /* Quiz */
@@ -381,3 +387,6 @@ figure.fig figcaption { text-align: center; }
   details { border: 0; } details > summary { display: none; }
   .selbstkontrolle { break-before: page; background: none; }
 }
+
+/* Lange abgesetzte Formeln auf schmalen Bildschirmen für sich scrollen lassen */
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }

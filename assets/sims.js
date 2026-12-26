@@ -80,25 +80,63 @@
     return { stop };
   }
 
+  // Schirmbild im Laserbetrieb: f(u, v) liefert die Helligkeit 0…1 an der Stelle u, v ∈ [0, 1] des Schirms.
+  // Das Bild wird nur neu berechnet, wenn sich key ändert.
+  function laserImage() {
+    const cv = document.createElement("canvas"); let last = null;
+    return function (ctx, x, y, w, h, key, f) {
+      const W = 720, HH = Math.round(W * h / w);
+      key += "|" + HH;
+      if (key !== last) {
+        last = key; cv.width = W; cv.height = HH;
+        const c2 = cv.getContext("2d"), im = c2.createImageData(W, HH), d = im.data;
+        for (let j = 0, k = 0; j < HH; j++) for (let i = 0; i < W; i++, k += 4) {
+          // Gammakorrektur wie beim Sehen: auch schwaches Licht bleibt erkennbar, sehr helles wirkt fast weiß
+          const b = Math.pow(Math.max(0, Math.min(1, f((i + 0.5) / W, (j + 0.5) / HH))), 0.6), s = Math.max(0, b - 0.75) / 0.25;
+          d[k] = 11 + 40 * b + 150 * s; d[k + 1] = 13 + 235 * b; d[k + 2] = 16 + 70 * b + 110 * s; d[k + 3] = 255;
+        }
+        c2.putImageData(im, 0, 0);
+      }
+      ctx.imageSmoothingEnabled = true; ctx.drawImage(cv, x, y, w, h);
+    };
+  }
+  // Umschalter zwischen einzelnen Photonen und Laser
+  function sourceSwitch() {
+    const nm = "quelle" + Math.random().toString(36).slice(2);
+    return `<div class="ctrl"><span>Lichtquelle:</span>
+        <label><input type="radio" name="${nm}" data-licht="photonen" checked> einzelne Photonen</label>
+        <label><input type="radio" name="${nm}" data-licht="laser"> Laser (kontinuierlich)</label></div>`;
+  }
+
   // =====================================================================
-  // 1) Mach-Zehnder-Interferometer mit Einzelphotonen
+  // 1) Mach-Zehnder-Interferometer mit Einzelphotonen oder Laser
   // =====================================================================
   function mzi(host) {
-    const body = frame(host, "Mach-Zehnder mit Einzelphotonen");
+    const body = frame(host, "Mach-Zehnder-Interferometer");
     body.innerHTML = `
-      <canvas class="dark" aria-label="Schirm mit den Auftrefforten der Photonen"></canvas>
+      ${sourceSwitch()}
+      <canvas class="dark" aria-label="Schirmbild: Auftrefforte der Photonen oder Helligkeit des Laserlichts"></canvas>
       <div class="ctrl">
         <label><input type="checkbox" data-o="st2" checked> Strahlteiler 2 eingesetzt</label>
         <label><input type="checkbox" data-o="block"> Weg B abgedeckt</label>
-        <label><input type="checkbox" data-o="det"> Detektoren in A und B</label>
+        <label data-ph><input type="checkbox" data-o="det"> Detektoren in A und B</label>
       </div>
-      <div class="ctrl">
+      <div class="ctrl" data-ph>
         <button class="btn" data-n="1">1 Photon</button>
         <button class="btn" data-n="100">100 Photonen</button>
         <button class="btn primary" data-run>Start</button>
         <button class="btn" data-reset>Zurücksetzen</button>
       </div>
-      <div class="counts">${counter("gesendet", "sent")}${counter("am Schirm", "screen")}${counter("Detektor A", "a")}${counter("Detektor B", "b")}</div>`;
+      <div class="counts" data-ph>${counter("gesendet", "sent")}${counter("am Schirm", "screen")}${counter("Detektor A", "a")}${counter("Detektor B", "b")}</div>
+      <div class="counts" data-la style="display:none">${counter("Anteil des Laserlichts am Schirm", "anteil")}</div>`;
+    const laser = () => body.querySelector('[data-licht="laser"]').checked;
+    const bild = laserImage();
+    // Anteil des Lichts, der zum Schirm gelangt (gemittelt über helle und dunkle Ringe)
+    const anteil = () => (!o.st2.checked ? 0.5 : o.block.checked ? 0.25 : 0.5);
+    function helligkeit(x, y) { // gleiche Verteilung wie bei den einzelnen Photonen
+      const r2 = x * x + y * y, g = Math.exp(-r2 / (2 * 0.42 * 0.42));
+      return g * (o.st2.checked && !o.block.checked ? Math.pow(Math.cos(Math.PI * r2 / 0.055), 2) : anteil());
+    }
     const o = {};
     body.querySelectorAll("[data-o]").forEach((c) => (o[c.dataset.o] = c));
     let dots = [], sent = 0, onScreen = 0, detA = 0, detB = 0, last = null;
@@ -124,6 +162,10 @@
     const s = surface(body.querySelector("canvas"), 2.4, (ctx, w, h) => {
       ctx.fillStyle = "#0b0d10"; ctx.fillRect(0, 0, w, h);
       const cx = w / 2, cy = h / 2, sc = h;
+      if (laser()) {
+        bild(ctx, 0, 0, w, h, [o.st2.checked, o.block.checked].join(), (u, v) => helligkeit((u * w - cx) / sc, (v * h - cy) / sc));
+        return;
+      }
       ctx.fillStyle = css("--photon");
       ctx.globalAlpha = 0.85;
       const r = Math.max(1.2, w / 380);
@@ -135,12 +177,19 @@
       s.redraw();
       setCount(body, "sent", sent); setCount(body, "screen", onScreen);
       setCount(body, "a", o.det.checked ? detA : "–"); setCount(body, "b", o.det.checked ? detB : "–");
+      setCount(body, "anteil", de(anteil() * 100, 0) + " %");
     }
     function reset() { dots = []; sent = onScreen = detA = detB = 0; last = null; show(); }
     body.querySelectorAll("[data-n]").forEach((b) => b.addEventListener("click", () => { for (let i = 0; i < +b.dataset.n; i++) photon(); show(); }));
     const run = runner(body.querySelector("[data-run]"), () => { for (let i = 0; i < 12; i++) photon(); show(); }, 3000);
     body.querySelector("[data-reset]").addEventListener("click", () => { run.stop(); reset(); });
     Object.values(o).forEach((c) => c.addEventListener("change", reset));
+    body.querySelectorAll("[data-licht]").forEach((c) => c.addEventListener("change", () => {
+      run.stop(); o.det.checked = false; // Detektoren zählen nur einzelne Photonen
+      body.querySelectorAll("[data-ph]").forEach((e) => { e.style.display = laser() ? "none" : ""; });
+      body.querySelector("[data-la]").style.display = laser() ? "" : "none";
+      reset();
+    }));
     show();
   }
 
@@ -148,7 +197,7 @@
   // 2) Doppelspalt mit einzelnen Quantenobjekten (optional Polfilter)
   // =====================================================================
   function doubleSlit(host, opts) {
-    opts = Object.assign({ sources: ["elektronen"], polarizers: false, slits: true, title: "Doppelspalt mit einzelnen Quantenobjekten" }, opts);
+    opts = Object.assign({ sources: ["elektronen"], polarizers: false, slits: true, laser: false, title: "Doppelspalt mit einzelnen Quantenobjekten" }, opts);
     const names = { kugeln: "klassische Kugeln", elektronen: "Elektronen", photonen: "Photonen" };
     const body = frame(host, opts.title);
     const srcSel = opts.sources.length > 1
@@ -157,20 +206,24 @@
         <label><input type="checkbox" data-pon="${id}"${def != null ? " checked" : ""}> eingesetzt</label>
         <select data-pang="${id}">${[-90, -45, 0, 45, 90].map((a) => `<option value="${a}"${a === (def || 0) ? " selected" : ""}>${a > 0 ? "+" : ""}${a}°</option>`).join("")}</select></fieldset>`;
     body.innerHTML = `
+      ${opts.laser ? sourceSwitch() : ""}
       <canvas class="dark" aria-label="Schirm mit Auftrefforten und Häufigkeitsverteilung"></canvas>
       ${opts.polarizers ? `<div class="pol">${polCtl("p1", "P1 hinter Spalt 1")}${polCtl("p2", "P2 hinter Spalt 2")}${polCtl("q", "Q vor dem Schirm")}</div>` : ""}
       <div class="ctrl">${srcSel}
         ${opts.slits ? `<label><input type="checkbox" data-slit="1" checked> Spalt 1 offen</label><label><input type="checkbox" data-slit="2" checked> Spalt 2 offen</label>` : ""}
-        <label><input type="checkbox" data-theory> Verteilung einblenden</label>
+        <label data-ph><input type="checkbox" data-theory> Verteilung einblenden</label>
       </div>
-      <div class="ctrl">
+      <div class="ctrl" data-ph>
         <button class="btn" data-n="1">1 Objekt</button>
         <button class="btn" data-n="100">100</button>
         <button class="btn primary" data-run>Start</button>
         <button class="btn" data-reset>Zurücksetzen</button>
       </div>
-      <div class="counts">${counter("nachgewiesen", "n")}</div>`;
+      <div class="counts" data-ph>${counter("nachgewiesen", "n")}</div>
+      <div class="counts" data-la style="display:none">${counter("Licht am Schirm (ohne Filter: 100 %)", "anteil")}</div>`;
     const q = (s) => body.querySelector(s);
+    const laser = () => !!opts.laser && q('[data-licht="laser"]').checked;
+    const bild = laserImage();
     const BINS = 90, S = 0.2, XE = 0.8; // Streifenabstand und erste Nullstelle der Einzelspalt-Einhüllenden
     let dots = [], hist = new Array(BINS).fill(0), last = null;
 
@@ -185,15 +238,18 @@
     }
     // Polarisation als Vektor, 0° = Polarisationsrichtung des Lasers
     function through(v, ang) { if (ang == null) return v; const p = [Math.cos(ang), Math.sin(ang)], d = v[0] * p[0] + v[1] * p[1]; return [d * p[0], d * p[1]]; }
+    function amps(st) {
+      let a1 = st.open1 ? through([1, 0], st.pol.p1) : [0, 0];
+      let a2 = st.open2 ? through([1, 0], st.pol.p2) : [0, 0];
+      if (st.pol.q != null) { a1 = through(a1, st.pol.q); a2 = through(a2, st.pol.q); }
+      return { n1: a1[0] ** 2 + a1[1] ** 2, n2: a2[0] ** 2 + a2[1] ** 2, c: a1[0] * a2[0] + a1[1] * a2[1] };
+    }
     function intensity(x, st) {
       if (st.src === "kugeln") {
         const g = (m) => Math.exp(-((x - m) ** 2) / (2 * 0.13 * 0.13));
         return (st.open1 ? g(-0.28) : 0) + (st.open2 ? g(0.28) : 0);
       }
-      let a1 = st.open1 ? through([1, 0], st.pol.p1) : [0, 0];
-      let a2 = st.open2 ? through([1, 0], st.pol.p2) : [0, 0];
-      if (st.pol.q != null) { a1 = through(a1, st.pol.q); a2 = through(a2, st.pol.q); }
-      const n1 = a1[0] ** 2 + a1[1] ** 2, n2 = a2[0] ** 2 + a2[1] ** 2, c = a1[0] * a2[0] + a1[1] * a2[1];
+      const { n1, n2, c } = amps(st);
       return sinc2(Math.PI * x / XE) * (n1 + n2 + 2 * c * Math.cos(2 * Math.PI * x / S));
     }
     function emit(st) {
@@ -213,6 +269,18 @@
     const s = surface(q("canvas"), 1.8, (ctx, w, h) => {
       const hs = h * 0.62; // Schirmbereich oben, Histogramm unten
       ctx.fillStyle = "#0b0d10"; ctx.fillRect(0, 0, w, h);
+      if (laser()) {
+        // Helligkeit bezogen auf das hellste Maximum ohne Filter (Intensität 4), darunter der Verlauf längs des Schirms
+        const st = state();
+        bild(ctx, 0, 0, w, hs, JSON.stringify(st), (u, v) => intensity(2 * u - 1, st) / 4 * Math.exp(-((v - 0.5) ** 2) / (2 * 0.2 * 0.2)));
+        ctx.strokeStyle = "rgba(255,255,255,.25)"; ctx.beginPath(); ctx.moveTo(0, hs + 0.5); ctx.lineTo(w, hs + 0.5); ctx.stroke();
+        const t0 = hs + 8, b0 = h - 6;
+        ctx.strokeStyle = css("--board-hl") || "#f4dc7a"; ctx.lineWidth = 2; ctx.beginPath();
+        for (let i = 0; i <= 600; i++) { const X = i / 600 * w, Y = b0 - intensity(-1 + i / 300, st) / 4 * (b0 - t0); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); }
+        ctx.stroke();
+        ctx.font = "12px system-ui, sans-serif"; ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.fillText("Helligkeit längs des Schirms", 8, t0 + 12);
+        return;
+      }
       const r = Math.max(1, w / 420);
       ctx.fillStyle = css("--photon"); ctx.globalAlpha = dots.length > 4000 ? 0.55 : 0.85;
       for (const [x, y] of dots) { ctx.beginPath(); ctx.arc((x + 1) / 2 * w, y * hs, r, 0, 7); ctx.fill(); }
@@ -238,13 +306,22 @@
         ctx.stroke();
       }
     });
-    function show() { s.redraw(); setCount(body, "n", dots.length); }
+    function show() {
+      s.redraw(); setCount(body, "n", dots.length);
+      const { n1, n2 } = amps(state()); setCount(body, "anteil", de((n1 + n2) / 2 * 100, 0) + " %");
+    }
     function reset() { dots = []; hist = new Array(BINS).fill(0); last = null; show(); }
     body.querySelectorAll("[data-n]").forEach((b) => b.addEventListener("click", () => { const st = state(); for (let i = 0; i < +b.dataset.n; i++) emit(st); show(); }));
     const run = runner(q("[data-run]"), () => { const st = state(); for (let i = 0; i < 15; i++) emit(st); show(); }, 2500);
     q("[data-reset]").addEventListener("click", () => { run.stop(); reset(); });
     body.querySelectorAll("select, input[data-slit], input[data-pon]").forEach((c) => c.addEventListener("change", reset));
     q("[data-theory]").addEventListener("change", show);
+    body.querySelectorAll("[data-licht]").forEach((c) => c.addEventListener("change", () => {
+      run.stop();
+      body.querySelectorAll("[data-ph]").forEach((e) => { e.style.display = laser() ? "none" : ""; });
+      q("[data-la]").style.display = laser() ? "" : "none";
+      reset();
+    }));
     show();
   }
 
@@ -751,7 +828,182 @@
     readout();
   }
 
-  const ALL = { mzi, doubleSlit, slit, zeiger, beugung, wellenpaket, koinzidenz, debroglie, bremsspektrum, rfa };
+  // =====================================================================
+  // Hallwachs-Versuch: geladene Zinkplatte auf dem Elektroskop
+  // =====================================================================
+  function hallwachs(host) {
+    const RAFFER = 5; // Zeitraffer
+    const body = frame(host, "Hallwachs-Versuch", `Lampe ziehen · Zeitraffer ${RAFFER}× · UV ist in Wirklichkeit unsichtbar`);
+    body.innerHTML = `
+      <div class="ctrl"><span>Zinkplatte:</span>
+        <button class="btn" data-lade="-1">negativ laden</button>
+        <button class="btn" data-lade="1">positiv laden</button>
+        <button class="btn" data-lade="0">erden</button>
+      </div>
+      <div class="ctrl">
+        <label>Lichtquelle <select data-q>
+          <option value="aus">aus</option>
+          <option value="lw">UV-Lampe, LW-Röhre (366 nm)</option>
+          <option value="kw">UV-Lampe, KW-Röhre (254 nm)</option>
+          <option value="vis">Glühlampe (sichtbares Licht)</option>
+        </select></label>
+        <label>Abstand <input type="range" data-d min="5" max="30" step="1" value="15"> <output data-dv></output></label>
+      </div>
+      <div class="ctrl">
+        <label><input type="checkbox" data-glas> Glasscheibe dazwischen</label>
+        <label><input type="checkbox" data-modell> Modellansicht: Photonen und Elektronen</label>
+      </div>
+      <canvas aria-label="Lampe über einer Zinkplatte, die auf einem Elektroskop sitzt"></canvas>
+      <div class="counts">${counter("Ladung der Platte", "q")}${counter("Ausschlag (Skalenteile)", "a")}${counter("Bestrahlungszeit", "t")}</div>
+      <p data-hinweis aria-live="polite" style="margin:0;font:14px system-ui,sans-serif" hidden></p>`;
+    const el1 = (s) => body.querySelector(s), cv = el1("canvas");
+    const W = 600, HT = 452, PY = 250, PX0 = 190, PX1 = 410, CM = 6.2, GY = PY - 18;
+    // ausl: Photon kann ein Elektron auslösen, glas: wird von Glas durchgelassen, r: Darstellung der Portionsgröße
+    const QUELLEN = {
+      lw: { ausl: false, glas: true, farbe: "#5b7cfa", r: 3.4, name: "LW-Röhre" },
+      kw: { ausl: true, glas: false, farbe: "#a24be0", r: 5, name: "KW-Röhre" },
+      vis: { ausl: false, glas: true, farbe: "#e0a800", r: 2.4, name: "Glühlampe" },
+    };
+    let q = 0, zeit = 0, photonen = [], elektronen = [], rest = 0;
+    const quelle = () => QUELLEN[el1("[data-q]").value] || null;
+    const abstand = () => +el1("[data-d]").value;
+    const glas = () => el1("[data-glas]").checked;
+    const modell = () => el1("[data-modell]").checked;
+    const lampeY = () => PY - abstand() * CM;
+    const wirkt = () => { const l = quelle(); return !!l && l.ausl && !(glas() && !l.glas); };
+
+    function step(dt) {
+      const l = quelle();
+      if (l) zeit += dt * RAFFER;
+      // Nur eine negative Platte verliert Elektronen dauerhaft. Die Rate ist proportional zu 1/d².
+      if (wirkt() && q < 0) q = Math.min(0, q + dt * RAFFER * 2.5 / (abstand() * abstand()));
+      if (!modell()) { photonen = []; elektronen = []; return; }
+      if (l) {
+        rest += dt * Math.min(60, 1800 / (abstand() * abstand()) + 3);
+        while (rest > 1) { rest--; photonen.push({ x: PX0 + 12 + Math.random() * (PX1 - PX0 - 24), y: lampeY() + 16, l }); }
+      }
+      photonen = photonen.filter((p) => {
+        const vor = p.y; p.y += 190 * dt;
+        if (glas() && !p.l.glas && vor <= GY && p.y >= GY) return false; // vom Glas absorbiert
+        if (p.y < PY) return true;
+        if (p.l.ausl && Math.random() < 0.6) elektronen.push({ x: p.x, y: PY - 3, vx: (p.x < 300 ? -1 : 1) * (30 + Math.random() * 90), vy: -70 - Math.random() * 40, frei: q < 0 });
+        return false;
+      });
+      elektronen = elektronen.filter((e) => {
+        // negative Platte: Abstoßung, sonst: Anziehung zurück zur Platte
+        e.vy += (e.frei ? -60 : 190) * dt; if (e.frei) e.vx *= 1 + 1.2 * dt;
+        if (!e.frei) e.vx *= 1 - 1.5 * dt;
+        e.x += e.vx * dt; e.y += e.vy * dt;
+        if (!e.frei) e.x = Math.max(PX0 + 4, Math.min(PX1 - 4, e.x));
+        return e.x > -10 && e.x < W + 10 && e.y > -10 && (e.frei || e.y < PY - 2);
+      });
+    }
+
+    const s = surface(cv, W / HT, (ctx, w) => {
+      const k = w / W; ctx.save(); ctx.scale(k, k);
+      const fs = Math.max(14, 11 / k), fg = css("--fg"), mut = css("--muted"), soft = css("--soft"), neg = css("--f1"), pos = css("--fgeg");
+      const text = (t, x, y, col, al, f) => { ctx.fillStyle = col || mut; ctx.textAlign = al || "left"; ctx.font = (f || fs + "px") + " system-ui, sans-serif"; ctx.fillText(t, x, y); };
+      const kasten = (x, y, b, h, fill) => { ctx.fillStyle = fill || soft; ctx.strokeStyle = fg; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.rect(x, y, b, h); ctx.fill(); ctx.stroke(); };
+      const l = quelle(), ly = lampeY();
+      // Strahlung
+      if (l) {
+        const ende = glas() && !l.glas ? GY : PY;
+        ctx.globalAlpha = Math.min(0.42, 0.1 + 14 / (abstand() * abstand())); ctx.fillStyle = l.farbe;
+        ctx.fillRect(PX0 + 10, ly, PX1 - PX0 - 20, ende - ly); ctx.globalAlpha = 1;
+      }
+      // Lampe
+      kasten(PX0 - 5, ly - 34, PX1 - PX0 + 10, 34);
+      text(l ? l.name : "Lampe aus", 300, ly - 17 + fs * 0.35, fg, "center");
+      if (l) { ctx.fillStyle = l.farbe; ctx.fillRect(PX0 + 10, ly - 5, PX1 - PX0 - 20, 5); }
+      // Abstand
+      ctx.strokeStyle = mut; ctx.lineWidth = 1.2; ctx.beginPath();
+      ctx.moveTo(158, ly); ctx.lineTo(158, PY); ctx.moveTo(152, ly); ctx.lineTo(164, ly); ctx.moveTo(152, PY); ctx.lineTo(164, PY); ctx.stroke();
+      text("d = " + abstand() + " cm", 146, (ly + PY) / 2 + 5, mut, "right");
+      // Glasscheibe
+      if (glas()) { ctx.globalAlpha = 0.75; kasten(172, GY - 3, 256, 6, "#9fd3e6"); ctx.globalAlpha = 1; text("Glasscheibe", 436, GY + 2); }
+      // Platte und Elektroskop
+      ctx.strokeStyle = fg; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(300, PY + 9); ctx.lineTo(300, 294); ctx.stroke();
+      kasten(PX0, PY, PX1 - PX0, 9, "#a9b2bd"); text("Zinkplatte", 422, PY + 9 + fs * 0.4);
+      ctx.fillStyle = soft; ctx.strokeStyle = fg; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.arc(300, 358, 64, 0, 7); ctx.fill(); ctx.stroke();
+      ctx.lineWidth = 1.2; ctx.beginPath();
+      for (let i = 0; i <= 10; i++) { const a = i * 6 * Math.PI / 180, r1 = i % 5 ? 53 : 49; ctx.moveTo(300 + Math.sin(a) * r1, 358 - Math.cos(a) * r1); ctx.lineTo(300 + Math.sin(a) * 58, 358 - Math.cos(a) * 58); }
+      ctx.stroke();
+      kasten(262, 432, 76, 11); ctx.beginPath(); ctx.moveTo(300, 422); ctx.lineTo(300, 432); ctx.stroke();
+      ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(300, 294); ctx.lineTo(300, 400); ctx.stroke();
+      const a = Math.abs(q) * 60 * Math.PI / 180;
+      ctx.strokeStyle = pos; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.moveTo(300 - Math.sin(a) * 40, 358 + Math.cos(a) * 40); ctx.lineTo(300 + Math.sin(a) * 47, 358 - Math.cos(a) * 47); ctx.stroke();
+      ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(300, 358, 4, 0, 7); ctx.fill();
+      text("Elektroskop", 376, 364);
+      // Überschussladung auf der Platte
+      const n = Math.ceil(Math.abs(q) * 10 - 1e-9);
+      for (let i = 0; i < n; i++) { // symmetrisch von außen nach innen
+        const j = i >> 1, x = i % 2 ? PX1 - 12 - j * 19 : PX0 + 12 + j * 19;
+        text(q < 0 ? "−" : "+", x, PY + 27, q < 0 ? neg : pos, "center", "700 20px");
+      }
+      // Modellansicht
+      photonen.forEach((p) => {
+        ctx.strokeStyle = p.l.farbe; ctx.lineWidth = p.l.r * 0.55; ctx.beginPath();
+        for (let i = 0; i <= 40; i++) { const y = p.y - 16 + i * 0.4, x = p.x + Math.sin(i * 0.47) * p.l.r; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+        ctx.stroke();
+      });
+      elektronen.forEach((e) => {
+        ctx.fillStyle = neg; ctx.beginPath(); ctx.arc(e.x, e.y, 5.5, 0, 7); ctx.fill();
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(e.x - 3, e.y); ctx.lineTo(e.x + 3, e.y); ctx.stroke();
+      });
+      ctx.restore();
+    });
+
+    function hinweis() {
+      const l = quelle();
+      if (!l) return "Lampe aus: Es treffen keine Photonen auf die Platte.";
+      if (glas() && !l.glas) return "Das Glas absorbiert die Photonen der KW-Röhre. Keines erreicht die Platte.";
+      if (!l.ausl) return "Viele Photonen treffen auf die Platte, aber keines löst ein Elektron aus.";
+      if (q < 0) return "Photonen lösen Elektronen aus. Die negative Platte stößt sie ab, ihr Elektronenüberschuss nimmt ab.";
+      if (q > 0) return "Photonen lösen Elektronen aus. Die positive Platte zieht sie wieder an, die Ladung bleibt erhalten.";
+      return "Photonen lösen weiter Elektronen aus. Die Platte wird dadurch nur wenige Volt positiv und hält dann weitere Elektronen zurück. Das Elektroskop zeigt das nicht an.";
+    }
+    function set(id, v) { const b = el1(`[data-c="${id}"]`); if (b.textContent !== v) b.textContent = v; }
+    function show() {
+      s.redraw();
+      set("q", q < 0 ? "negativ" : q > 0 ? "positiv" : "ungeladen");
+      set("a", de(Math.abs(q) * 10, 1));
+      set("t", Math.floor(zeit / 60) + ":" + String(Math.floor(zeit % 60)).padStart(2, "0") + " min");
+      el1("[data-dv]").textContent = abstand() + " cm";
+      const h = el1("[data-hinweis]"), t = modell() ? hinweis() : "";
+      h.hidden = !t; if (h.textContent !== t) h.textContent = t;
+    }
+    body.querySelectorAll("[data-lade]").forEach((b) => b.addEventListener("click", () => { q = +b.dataset.lade; zeit = 0; elektronen = []; show(); }));
+    el1("[data-q]").addEventListener("change", () => { zeit = 0; photonen = []; show(); });
+    body.querySelectorAll("input").forEach((i) => i.addEventListener("input", show));
+
+    // Lampe mit Maus oder Finger ziehen
+    let griff = null;
+    const ort = (ev) => { const r = cv.getBoundingClientRect(), k = W / r.width; return [(ev.clientX - r.left) * k, (ev.clientY - r.top) * k]; };
+    const trifft = ([x, y]) => x > PX0 - 20 && x < PX1 + 20 && y > lampeY() - 46 && y < lampeY() + 10;
+    cv.addEventListener("touchstart", (ev) => { if (trifft(ort(ev.touches[0]))) ev.preventDefault(); }, { passive: false });
+    cv.addEventListener("pointerdown", (ev) => { const p = ort(ev); if (trifft(p)) { griff = p[1] - lampeY(); cv.setPointerCapture(ev.pointerId); } });
+    cv.addEventListener("pointermove", (ev) => {
+      const p = ort(ev);
+      if (griff == null) { cv.style.cursor = trifft(p) ? "ns-resize" : ""; return; }
+      el1("[data-d]").value = Math.round((PY - p[1] + griff) / CM); show();
+    });
+    ["pointerup", "pointercancel"].forEach((t) => cv.addEventListener(t, () => { griff = null; }));
+
+    let sichtbar = false, alt = 0;
+    function loop(t) {
+      if (!sichtbar) { alt = 0; return; }
+      const dt = alt ? Math.min(0.05, (t - alt) / 1000) : 0; alt = t;
+      if (quelle() || elektronen.length || photonen.length) { step(dt); show(); }
+      requestAnimationFrame(loop);
+    }
+    new IntersectionObserver((es) => {
+      const v = es[es.length - 1].isIntersecting;
+      if (v && !sichtbar) { sichtbar = true; requestAnimationFrame(loop); } else sichtbar = v;
+    }).observe(host);
+    show();
+  }
+
+  const ALL = { hallwachs, mzi, doubleSlit, slit, zeiger, beugung, wellenpaket, koinzidenz, debroglie, bremsspektrum, rfa };
   document.querySelectorAll("[data-sim]").forEach((host) => {
     const fn = ALL[host.dataset.sim];
     let opts = {};

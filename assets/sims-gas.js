@@ -596,7 +596,169 @@
     show();
   }
 
-  const ALL = { boyle, wasserbad, allgemein, lift };
+  // =====================================================================
+  // 5) Modellversuch zur Dampfmaschine: Kessel, Dreiwegehahn, Kolbenprober, Becherglas
+  // =====================================================================
+  function dampf(host) {
+    const A = 8e-4, GG = 10; // Kolbenfläche in m² (8 cm²), Ortsfaktor in N/kg
+    const VMAX = 100, PMAX = 50; // ml; hPa (50 hPa entsprechen etwa 50 cm Wassersäule im Sicherheitsrohr)
+    // 1 ml Dampf (0,6 mg) gibt beim Kondensieren und Abkühlen etwa 1,5 J an 100 g Wasser ab
+    const DT_ML = 1.5 / (4.19 * 100);
+    const body = frame(host, "Modell der Dampfmaschine", "Dreiwegehahn anklicken · Zeitraffer · ohne Reibung · g = 10 N/kg");
+    body.innerHTML = `
+      <div class="ctrl">
+        <button class="btn primary" data-heiz>Heizplatte einschalten</button>
+        <button class="btn" data-hahn>Hahn drehen</button>
+        <label>Kolben mit Massestück <select data-m><option value="0.1">100 g</option><option value="0.2" selected>200 g</option><option value="0.3">300 g</option></select></label>
+      </div>
+      <div class="ctrl">
+        <label><input type="checkbox" data-auto> Hahn dreht sich von selbst</label>
+        <label><input type="checkbox" data-lab checked> Beschriftung</label>
+        <button class="btn" data-neu>Zurücksetzen</button>
+      </div>
+      <canvas aria-label="Modellversuch: Kessel auf Heizplatte, Dreiwegehahn, Kolbenprober mit Massestück, Becherglas mit kaltem Wasser und Sicherheitsrohr"></canvas>
+      <div class="counts">${counter("Kolbenprober verbunden mit", "h")}${counter("Kolben", "k")}${counter("Überdruck im Kessel", "p")}${counter("Wasser im Becherglas", "t")}${counter("Massestück gehoben", "n")}${counter("Hubarbeit insgesamt", "w")}</div>`;
+    const q = (s) => body.querySelector(s);
+    let st;
+    const neu = () => { st = { an: false, glut: 0, p: 0, V: 0, zu: "kessel", tw: 20, n: 0, W: 0, voll: false, fl: 0, ueber: 0, naht: 0, t: 0, blase: 0 }; };
+    const m = () => +q("[data-m]").value;
+    const need = () => m() * GG / A / 100; // Überdruck in hPa, bei dem der Kolben schwebt
+    function step(dt) {
+      const s0 = st; s0.t += dt;
+      s0.glut += ((s0.an ? 1 : 0) - s0.glut) * dt / (s0.an ? 1.5 : 3);
+      const V0 = s0.V, pn = need();
+      const zu = 4 * s0.glut - 3 * (1 - s0.glut); // Druckänderung im geschlossenen Kessel in hPa/s
+      if (s0.zu === "kessel" && (s0.p >= pn || s0.V > 0)) {
+        // Dampf strömt in den Kolbenprober: Kolben schwebt beim Druck pn
+        const fluss = 20 * s0.glut - 8 * (1 - s0.glut) + 1.5 * (s0.p - pn);
+        s0.V = Math.max(0, Math.min(VMAX, s0.V + fluss * dt));
+        if ((s0.V >= VMAX && fluss > 0) || (s0.V <= 0 && fluss < 0)) s0.p += zu * dt;
+        else s0.p += (pn - s0.p) * Math.min(1, 3 * dt);
+      } else s0.p += zu * dt;
+      if (s0.zu === "glas" && s0.V > 0) {
+        // Dampf strömt ins kalte Wasser und kondensiert, Massestück schiebt den Kolben nach unten
+        s0.V = Math.max(0, s0.V - 40 * dt);
+        s0.tw = Math.min(95, s0.tw + (V0 - s0.V) * DT_ML);
+      }
+      s0.ueber = s0.p >= PMAX ? 1 : 0; // Sicherheitsrohr begrenzt den Druck
+      if (s0.ueber) s0.naht = Math.min(1, s0.naht + dt / 6);
+      s0.p = Math.max(0, Math.min(PMAX, s0.p));
+      s0.fl = (s0.V - V0) / Math.max(dt, 1e-6);
+      if (s0.V > V0) s0.W += pn * 100 * (s0.V - V0) * 1e-6;
+      if (s0.V >= VMAX - 1 && !s0.voll) { s0.voll = true; s0.n++; }
+      if (s0.V < VMAX / 2) s0.voll = false;
+      if (q("[data-auto]").checked) {
+        if (s0.zu === "kessel" && s0.V >= VMAX) s0.zu = "glas";
+        else if (s0.zu === "glas" && s0.V <= 0) s0.zu = "kessel";
+      }
+    }
+    let hahn = null;
+    const s = surface(q("canvas"), 1.22, (ctx, w, h) => {
+      // Koordinaten wie in der Aufbauskizze (y nach oben), Hahn bei (0 | 1.6)
+      const u = Math.min(w / 11, h / 8.7), ox = w / 2 - 0.75 * u, oy = 6.15 * u;
+      const X = (x) => ox + x * u, Y = (y) => oy - y * u;
+      const line = (pts, col, lw, dash, off) => {
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash || []); ctx.lineDashOffset = off || 0;
+        ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y)))); ctx.stroke(); ctx.setLineDash([]);
+      };
+      const box = (x1, y1, x2, y2, fill, stroke) => {
+        ctx.beginPath(); ctx.rect(X(x1), Y(y2), (x2 - x1) * u, (y2 - y1) * u);
+        if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1.6; ctx.stroke(); }
+      };
+      const fg = css("--fg"), mu = css("--muted"), soft = css("--soft"), rohr = Math.max(4, u * 0.17);
+      const wasser = waterColor(st.tw, 0.35), dampfF = "rgba(150,170,190,0.4)";
+      ctx.lineCap = "butt"; ctx.lineJoin = "round";
+      // Leitungen: Hülle, dann der Dampf darin
+      const RK = [[3, 0.75], [3, 1.6], [0.25, 1.6]], RG = [[-0.25, 1.6], [-3, 1.6], [-3, -0.95]], RP = [[0, 1.8], [0, 2.3]];
+      [RK, RG, RP].forEach((r) => { line(r, mu, rohr + 2.4); line(r, css("--bg"), rohr); });
+      if (st.p > 0.5) line(RK, dampfF, rohr);
+      if (st.V > 0) line(RP, dampfF, rohr);
+      if (st.zu === "glas" && st.V > 0) line(RG, dampfF, rohr);
+      // Strömung als wandernde Punkte
+      const dots = (r) => { ctx.lineCap = "round"; line(r, css("--f1"), 3.4, [0.1, 11], -st.t * 45); ctx.lineCap = "butt"; };
+      if (st.zu === "kessel" && st.fl > 0.5) { dots(RK); dots(RP); }
+      if (st.zu === "glas" && st.fl < -0.5) { dots(RP.slice().reverse()); dots(RG); }
+      // Kolbenprober mit Kolben und Massestück
+      const yk = 2.4 + st.V / VMAX * 1.35;
+      box(-0.42, 2.3, 0.42, yk, st.V > 0 ? dampfF : null);
+      line([[-0.42, 4.15], [-0.42, 2.3], [0.42, 2.3], [0.42, 4.15]], fg, 1.8);
+      for (let i = 0; i <= 5; i++) { const y = 2.4 + i * 0.27; line([[0.42, y], [0.3, y]], mu, 1); }
+      box(-0.4, yk, 0.4, yk + 0.17, mu);
+      line([[0, yk + 0.17], [0, yk + 1.85]], fg, 2.4);
+      const mh = 0.26 + m() * 0.9;
+      box(-0.45, yk + 1.85, 0.45, yk + 1.85 + mh, soft, fg);
+      ctx.fillStyle = fg; ctx.font = `600 ${Math.max(9, u * 0.21)}px system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(Math.round(m() * 1000) + " g", X(0), Y(yk + 1.85 + mh / 2));
+      // Bewegungspfeil neben dem Kolben
+      if (Math.abs(st.fl) > 0.5) arrowV(ctx, X(-0.75), Y(st.fl > 0 ? 2.5 : 3.5), Y(st.fl > 0 ? 3.5 : 2.5), css("--fgeg"), "");
+      // Dreiwegehahn: Bohrung verbindet oben mit rechts (Kessel) oder links (Becherglas)
+      hahn = { x: X(0), y: Y(1.6), r: 0.32 * u };
+      ctx.beginPath(); ctx.arc(hahn.x, hahn.y, hahn.r, 0, Math.PI * 2); ctx.fillStyle = css("--bg"); ctx.fill(); ctx.strokeStyle = css("--accent"); ctx.lineWidth = 2.4; ctx.stroke();
+      const dir = st.zu === "kessel" ? 1 : -1;
+      line([[0, 1.9], [0, 1.6], [dir * 0.3, 1.6]], css("--accent"), rohr * 0.8);
+      // Becherglas mit kaltem Wasser und Thermometer
+      box(-3.72, -1.5, -2, -0.4, wasser);
+      line([[-3.72, 0.1], [-3.72, -1.5], [-2, -1.5], [-2, 0.1]], fg, 1.8);
+      line([[-3, 0.1], [-3, -0.95]], mu, rohr + 2.4); line([[-3, 0.1], [-3, -0.95]], st.zu === "glas" && st.V > 0 ? "rgba(190,205,220,1)" : css("--bg"), rohr);
+      if (st.zu === "glas" && st.V > 0) { // Dampfblasen, die im kalten Wasser verschwinden
+        ctx.strokeStyle = css("--f1"); ctx.lineWidth = 1.2;
+        for (let i = 0; i < 4; i++) { const f = (st.t * 1.6 + i / 4) % 1; ctx.beginPath(); ctx.arc(X(-3 + (i % 2 ? 0.18 : -0.18) * f), Y(-1.05 + 0.4 * f), Math.max(0.5, 0.11 * u * (1 - f)), 0, Math.PI * 2); ctx.stroke(); }
+      }
+      line([[-2.35, 0.8], [-2.35, -1.2]], mu, 5); line([[-2.35, 0.75], [-2.35, -1.2]], css("--bg"), 3);
+      line([[-2.35, -1.2], [-2.35, -1 + Math.min(1, (st.tw - 10) / 50) * 1.6]], css("--fgeg"), 2.4);
+      // Kessel auf der Heizplatte
+      box(2, -1.75, 4, -1.45, st.glut > 0.02 ? `rgba(220,70,30,${0.15 + 0.7 * st.glut})` : soft, fg);
+      ctx.save(); ctx.beginPath(); ctx.arc(X(3), Y(-0.55), 0.9 * u, 0, Math.PI * 2); ctx.clip();
+      box(2, -1.6, 4, -0.55, waterColor(20 + 60 * st.glut, 0.35));
+      if (st.p > 0.5) box(2, -0.55, 4, 0.5, dampfF);
+      if (st.glut > 0.5) {
+        ctx.strokeStyle = css("--accent-2"); ctx.lineWidth = 1.2;
+        for (let i = 0; i < 9; i++) { const f = (st.t * (0.7 + (i % 3) * 0.2) + i * 0.37) % 1; ctx.beginPath(); ctx.arc(X(2.4 + ((i * 0.61) % 1) * 1.2), Y(-1.4 + 0.8 * f), 0.05 * u + 0.05 * u * f, 0, Math.PI * 2); ctx.stroke(); }
+      }
+      ctx.restore();
+      ctx.strokeStyle = fg; ctx.lineWidth = 1.8; ctx.beginPath(); ctx.arc(X(3), Y(-0.55), 0.9 * u, 0, Math.PI * 2); ctx.stroke();
+      box(2.72, 0.3, 3.62, 0.62, mu, fg);
+      line([[3, 0.62], [3, 0.8]], mu, rohr + 2.4);
+      // Sicherheitsrohr: Wassersäule steigt mit dem Überdruck, bei PMAX läuft das Rohr über
+      const ST = [[3.38, -1.2], [3.38, 3.7], [4.9, 3.7], [4.9, 0.1]];
+      line(ST, mu, rohr + 1.4); line(ST, css("--bg"), rohr - 1);
+      const ys = -0.55 + st.p / PMAX * 4.25;
+      line([[3.38, -1.2], [3.38, ys]], "rgba(60,130,220,0.75)", rohr - 1);
+      if (st.ueber) line([[3.38, 3.7], [4.9, 3.7], [4.9, -1.2]], "rgba(60,130,220,0.75)", rohr - 1, [8, 6], -st.t * 60);
+      if (st.naht > 0) box(4.45, -1.75, 5.35, -1.75 + 1.1 * st.naht, "rgba(60,130,220,0.35)");
+      line([[4.45, 0.3], [4.45, -1.75], [5.35, -1.75], [5.35, 0.3]], fg, 1.8);
+      // Beschriftung
+      if (q("[data-lab]").checked) {
+        ctx.fillStyle = mu; ctx.font = `${Math.max(9.5, Math.min(13, u * 0.23))}px system-ui, sans-serif`;
+        const T = (t, x, y, al) => { ctx.textAlign = al || "center"; ctx.textBaseline = "middle"; t.split("|").forEach((z, i) => ctx.fillText(z, X(x), Y(y) + i * Math.max(11, u * 0.28))); };
+        T("Massestück", -0.6, yk + 1.85 + mh / 2, "right"); T("Kolbenprober", -1.05, 3.05, "right"); T("Dreiwegehahn", 0, 0.98);
+        T("Becherglas mit|kaltem Wasser", -2.86, -1.85); T("Kessel auf|Heizplatte", 3, -2.05); T("Auffang-|gefäß", 4.9, -2.05); T("Sicherheitsrohr", 4.1, 4.05);
+      }
+    });
+    function show() {
+      setCount(body, "h", st.zu === "kessel" ? "Kessel" : "Becherglas");
+      setCount(body, "k", st.fl > 0.5 ? "steigt" : st.fl < -0.5 ? "sinkt" : st.V >= VMAX ? "oben" : st.V <= 0 ? "unten" : "schwebt");
+      setCount(body, "p", de(st.p, 0) + " hPa");
+      setCount(body, "t", de(st.tw, 1) + " °C");
+      setCount(body, "n", st.n + "-mal");
+      setCount(body, "w", de(st.W, 2) + " J");
+      q("[data-heiz]").textContent = st.an ? "Heizplatte ausschalten" : "Heizplatte einschalten";
+      s.redraw();
+    }
+    const drehen = () => { st.zu = st.zu === "kessel" ? "glas" : "kessel"; show(); };
+    const cv = q("canvas");
+    const amHahn = (e) => { const r = cv.getBoundingClientRect(); return hahn && Math.hypot(e.clientX - r.left - hahn.x, e.clientY - r.top - hahn.y) < Math.max(26, hahn.r + 8); };
+    cv.addEventListener("click", (e) => { if (amHahn(e)) drehen(); });
+    cv.addEventListener("pointermove", (e) => { cv.style.cursor = amHahn(e) ? "pointer" : ""; });
+    q("[data-hahn]").addEventListener("click", drehen);
+    q("[data-heiz]").addEventListener("click", () => { st.an = !st.an; show(); });
+    q("[data-neu]").addEventListener("click", () => { neu(); q("[data-auto]").checked = false; show(); });
+    neu();
+    animate(host, (dt) => { step(dt); show(); });
+    show();
+  }
+
+  const ALL = { boyle, wasserbad, allgemein, lift, dampf };
   document.querySelectorAll("[data-sim]").forEach((host) => {
     const fn = ALL[host.dataset.sim];
     let opts = {};

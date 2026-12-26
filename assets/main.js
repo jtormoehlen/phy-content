@@ -87,10 +87,14 @@
         ] },
         { short: "Volumenarbeit", title: "Volumenarbeit und Kreisprozesse", chapters: [
           ["5-1-volumenarbeit.html", "Volumenarbeit am Heißluft-Lift"],
+          ["5-3-dampfmaschine.html", "Ein Modell der Dampfmaschine"],
         ] },
       ],
     },
   };
+
+  // Kapitelnummer aus dem Dateinamen (5-3-….html → 5.3), damit Lücken für geplante Kapitel möglich sind
+  function nrOf(f, c, i) { const m = f.match(/^(\d+)-(\d+)-/); return m ? `${m[1]}.${m[2]}` : `${c + 1}.${i + 1}`; }
 
   // Operatoren mit Kurzdefinition (nach der Operatorenliste für das Fach Physik)
   const OPERATORS = {
@@ -210,13 +214,13 @@
       strip.className = "chapters-strip";
       strip.setAttribute("aria-label", "Kapitel dieses Konzepts");
       strip.innerHTML = concept.chapters.map(([f, t], i) =>
-        `<a href="${f}"${i === pos.i ? ' aria-current="page"' : ""}>${pos.c + 1}.${i + 1} ${t}</a>`).join("");
+        `<a href="${f}"${i === pos.i ? ' aria-current="page"' : ""}>${nrOf(f, pos.c, i)} ${t}</a>`).join("");
       const h1 = main.querySelector("h1");
       h1.before(strip);
     }
 
     const flat = [];
-    unit.concepts.forEach((k, c) => k.chapters.forEach(([f, t], i) => flat.push({ f, t, nr: `${c + 1}.${i + 1}` })));
+    unit.concepts.forEach((k, c) => k.chapters.forEach(([f, t], i) => flat.push({ f, t, nr: nrOf(f, c, i) })));
     const idx = flat.findIndex((x) => x.f === here);
     const prev = flat[idx - 1], next = flat[idx + 1];
     const pager = document.createElement("nav");
